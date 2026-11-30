@@ -12,50 +12,37 @@ import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.gothmi.tameed.MainActivity
+import com.gothmi.tameed.Net
 import com.gothmi.tameed.R
-import com.gothmi.tameed.TameedApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * كل ربع ساعة تقريبا: هل وصلت ردود موردين جديدة؟ إن وصلت يظهر إشعار.
- * يعمل والتطبيق مغلق، بجلسة المستخدم نفسها.
+ * كل ربع ساعة تقريبا: هل وصلت ردود موردين جديدة؟ إن وصلت يظهر إشعار على الجوال.
+ * يعمل والتطبيق مغلق، بجلسة المستخدم نفسها (كعكة الموقع في التطبيق).
  */
 class RepliesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
 
-    override suspend fun doWork(): Result {
-        val app = TameedApp.instance
-        val repo = app.repo
-        if (!repo.api.hasSession) return Result.success()
-        return try {
-            val p = repo.pulse()
-            notifyIfNew(applicationContext, p.repliesCount, p.repliesLast)
-            Result.success()
-        } catch (_: Exception) {
-            Result.success()
-        }
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if (!Net.hasSession()) return@withContext Result.success()
+        val p = Net.pulse() ?: return@withContext Result.success()
+        notifyIfNew(applicationContext, p.first, p.second)
+        Result.success()
     }
 
     companion object {
         const val CHANNEL = "replies"
+        const val EXTRA_OPEN = "open"
         private const val PREFS = "tameed_replies"
 
-        /** يقارن بآخر ما رآه المستخدم؛ ويظهر الإشعار إن زاد العدد أو تغير آخر وصول. */
         fun notifyIfNew(ctx: Context, count: Int, last: String) {
             val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val primed = prefs.getBoolean("primed", false)
             val seenLast = prefs.getString("last", "") ?: ""
-            val seenCount = prefs.getInt("count", 0)
-            prefs.edit().putString("last", last).putInt("count", count).apply()
-            if (count <= 0 || (last == seenLast && count <= seenCount)) return
-            if (seenLast.isEmpty() && seenCount == 0 && !prefs.getBoolean("primed", false)) {
-                // أول مرة: لا إشعار بما كان قبل تثبيت التطبيق
-                prefs.edit().putBoolean("primed", true).apply()
-                return
-            }
+            prefs.edit().putString("last", last).putBoolean("primed", true).apply()
+            // أول مرة: لا إشعار بما وصل قبل تثبيت التطبيق
+            if (!primed || count <= 0 || last.isEmpty() || last == seenLast) return
             show(ctx, count)
-        }
-
-        fun markSeen(ctx: Context, count: Int, last: String) {
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString("last", last).putInt("count", count).putBoolean("primed", true).apply()
         }
 
         private fun show(ctx: Context, count: Int) {
@@ -64,7 +51,7 @@ class RepliesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             ) return
             val open = Intent(ctx, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(MainActivity.EXTRA_OPEN, "replies")
+                putExtra(EXTRA_OPEN, "replies")
             }
             val pi = PendingIntent.getActivity(ctx, 1, open,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
